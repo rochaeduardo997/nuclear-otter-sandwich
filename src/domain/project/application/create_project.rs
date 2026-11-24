@@ -36,3 +36,49 @@ impl SCreateProjectUseCase {
             .create(project, input.session_id, input.user_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::mocks::project_repository::FakeProjectRepository;
+
+    #[test]
+    fn creates_project_and_persists_in_repository() {
+        let repo = Arc::new(FakeProjectRepository::new());
+        let use_case = SCreateProjectUseCase::new(repo.clone());
+        let session_id = uuid::Uuid::new_v4();
+
+        let input = SCreateProjectInput {
+            session_id,
+            user_id: None,
+            name: "my-python-app".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        };
+
+        let project = use_case.execute(input).expect("should create project");
+
+        assert_eq!(project.name, "my-python-app");
+        assert_eq!(project.session_id, session_id);
+        assert_eq!(project.language, ELanguage::PY);
+        assert_eq!(repo.count(), 1);
+    }
+
+    #[test]
+    fn returns_error_when_repository_fails() {
+        let repo = Arc::new(FakeProjectRepository::failing());
+        let use_case = SCreateProjectUseCase::new(repo);
+
+        let input = SCreateProjectInput {
+            session_id: uuid::Uuid::new_v4(),
+            user_id: None,
+            name: "my-python-app".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        };
+
+        let result = use_case.execute(input);
+
+        assert!(result.is_err());
+    }
+}
