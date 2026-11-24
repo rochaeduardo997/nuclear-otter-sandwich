@@ -5,6 +5,7 @@ use crate::domain::execution::value_object::execution_status::EExecutionStatus;
 
 pub trait IExecutionRepository: Send + Sync {
     fn create(&self, execution: SExecution) -> Result<SExecution, anyhow::Error>;
+    fn update(&self, execution: SExecution) -> Result<SExecution, anyhow::Error>;
     fn update_status(
         &self,
         execution_id: uuid::Uuid,
