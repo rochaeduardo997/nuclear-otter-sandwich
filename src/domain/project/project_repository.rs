@@ -13,4 +13,5 @@ pub trait IProjectRepository: Send + Sync {
         session_id: uuid::Uuid,
         user_id: Option<uuid::Uuid>,
     ) -> Result<SProject, anyhow::Error>;
+    fn find_by_id(&self, project_id: uuid::Uuid) -> Result<Option<SProject>, anyhow::Error>;
 }
