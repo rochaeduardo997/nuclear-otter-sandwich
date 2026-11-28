@@ -77,3 +77,140 @@ impl SEnqueueProjectExecutionUseCase {
         Ok(created)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::project::entity::project::SProject;
+    use crate::domain::project::value_object::language::ELanguage;
+    use crate::shared::mocks::execution_repository::FakeExecutionRepository;
+    use crate::shared::mocks::project_repository::FakeProjectRepository;
+    use crate::shared::mocks::queue::FakeExecutionQueue;
+
+    fn sample_project() -> SProject {
+        SProject {
+            id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            name: "demo".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        }
+    }
+
+    #[test]
+    fn creates_queued_execution_and_puts_job_in_queue() {
+        let project = sample_project();
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
+        let execution_repo = Arc::new(FakeExecutionRepository::new());
+        let queue = Arc::new(FakeExecutionQueue::new());
+
+        let use_case = SEnqueueProjectExecutionUseCase::new(
+            project_repo,
+            execution_repo.clone(),
+            queue.clone(),
+        );
+        let execution = use_case
+            .execute(SEnqueueProjectExecutionInput {
+                project_id: project.id,
+                session_id: project.session_id,
+                user_id: None,
+                execution_code: "python main.py".to_string(),
+            })
+            .expect("should enqueue execution");
+
+        assert_eq!(execution.status, EExecutionStatus::Queued);
+        assert_eq!(execution.project_id, project.id);
+        assert_eq!(execution_repo.count(), 1);
+
+        let job = queue.dequeue().unwrap().expect("job should be queued");
+        assert_eq!(job.execution_id, execution.id);
+        assert_eq!(job.project_id, project.id);
+    }
+
+    #[test]
+    fn returns_error_when_project_does_not_exist() {
+        let project_repo = Arc::new(FakeProjectRepository::new());
+        let execution_repo = Arc::new(FakeExecutionRepository::new());
+        let queue = Arc::new(FakeExecutionQueue::new());
+
+        let use_case =
+            SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo.clone(), queue);
+
+        let result = use_case.execute(SEnqueueProjectExecutionInput {
+            project_id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            user_id: None,
+            execution_code: "python main.py".to_string(),
+        });
+
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("project not found")
+        );
+        assert_eq!(execution_repo.count(), 0);
+    }
+
+    #[test]
+    fn returns_error_when_project_repository_fails() {
+        let project_repo = Arc::new(FakeProjectRepository::failing());
+        let execution_repo = Arc::new(FakeExecutionRepository::new());
+        let queue = Arc::new(FakeExecutionQueue::new());
+
+        let use_case = SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo, queue);
+
+        let result = use_case.execute(SEnqueueProjectExecutionInput {
+            project_id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            user_id: None,
+            execution_code: "python main.py".to_string(),
+        });
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn returns_error_when_execution_repository_fails() {
+        let project = sample_project();
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
+        let execution_repo = Arc::new(FakeExecutionRepository::failing());
+        let queue = Arc::new(FakeExecutionQueue::new());
+
+        let use_case = SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo, queue);
+
+        let result = use_case.execute(SEnqueueProjectExecutionInput {
+            project_id: project.id,
+            session_id: project.session_id,
+            user_id: None,
+            execution_code: "python main.py".to_string(),
+        });
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn returns_error_when_queue_fails() {
+        let project = sample_project();
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
+        let execution_repo = Arc::new(FakeExecutionRepository::new());
+        let queue = Arc::new(FakeExecutionQueue::failing());
+
+        let use_case = SEnqueueProjectExecutionUseCase::new(
+            project_repo,
+            execution_repo.clone(),
+            queue,
+        );
+
+        let result = use_case.execute(SEnqueueProjectExecutionInput {
+            project_id: project.id,
+            session_id: project.session_id,
+            user_id: None,
+            execution_code: "python main.py".to_string(),
+        });
+
+        assert!(result.is_err());
+        assert_eq!(execution_repo.count(), 1);
+    }
+}

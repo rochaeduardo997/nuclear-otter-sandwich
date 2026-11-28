@@ -93,3 +93,251 @@ impl SProcessExecutionJobUseCase {
         self.execution_repo.update(execution)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::project::entity::project::SProject;
+    use crate::domain::project::value_object::language::ELanguage;
+    use crate::domain::sandbox::sandbox_runner::SSandboxOutput;
+    use crate::shared::mocks::execution_repository::FakeExecutionRepository;
+    use crate::shared::mocks::project_repository::FakeProjectRepository;
+    use crate::shared::mocks::sandbox_runner::FakeSandboxRunner;
+
+    fn sample_project() -> SProject {
+        SProject {
+            id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            name: "demo".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        }
+    }
+
+    fn sample_execution(project: &SProject, status: EExecutionStatus) -> SExecution {
+        SExecution {
+            id: uuid::Uuid::new_v4(),
+            project_id: project.id,
+            session_id: project.session_id,
+            user_id: None,
+            status,
+            queued_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+            cancelled_by: None,
+            cancelled_at: None,
+            exit_code: None,
+            stdout: None,
+            stderr: None,
+            error_code: None,
+            error_message: None,
+            execution_code: "python main.py".to_string(),
+        }
+    }
+
+    fn job_for(execution: &SExecution) -> SExecutionJob {
+        SExecutionJob {
+            execution_id: execution.id,
+            project_id: execution.project_id,
+            session_id: execution.session_id,
+        }
+    }
+
+    #[test]
+    fn marks_success_when_sandbox_exits_zero() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Queued);
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: Some(0),
+            stdout: "hello\n".to_string(),
+            stderr: String::new(),
+            timed_out: false,
+        }));
+
+        let finished = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(job_for(&execution))
+        .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::Success);
+        assert_eq!(finished.exit_code, Some(0));
+        assert_eq!(finished.stdout.as_deref(), Some("hello\n"));
+        assert!(finished.started_at.is_some());
+        assert!(finished.finished_at.is_some());
+    }
+
+    #[test]
+    fn marks_failure_on_non_zero_exit() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Queued);
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "boom\n".to_string(),
+            timed_out: false,
+        }));
+
+        let finished = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(job_for(&execution))
+        .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::Failure);
+        assert_eq!(finished.exit_code, Some(1));
+        assert_eq!(finished.error_code.as_deref(), Some("NON_ZERO_EXIT_CODE"));
+        assert_eq!(finished.stderr.as_deref(), Some("boom\n"));
+    }
+
+    #[test]
+    fn marks_failure_on_sandbox_error() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Queued);
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::failing("sandbox crashed"));
+
+        let finished = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(job_for(&execution))
+        .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::Failure);
+        assert_eq!(finished.error_code.as_deref(), Some("SANDBOX_ERROR"));
+        assert!(
+            finished
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("sandbox crashed")
+        );
+    }
+
+    #[test]
+    fn marks_failure_when_project_is_missing() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Queued);
+        let project_repo = Arc::new(FakeProjectRepository::new());
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+        }));
+
+        let finished = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(job_for(&execution))
+        .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::Failure);
+        assert_eq!(finished.error_code.as_deref(), Some("PROJECT_NOT_FOUND"));
+    }
+
+    #[test]
+    fn skips_when_execution_is_not_queued() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Success);
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: Some(0),
+            stdout: "should-not-run".to_string(),
+            stderr: String::new(),
+            timed_out: false,
+        }));
+
+        let finished = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(job_for(&execution))
+        .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::Success);
+        assert!(finished.stdout.is_none());
+    }
+
+    #[test]
+    fn marks_timed_out_when_sandbox_times_out() {
+        let project = sample_project();
+        let execution = sample_execution(&project, EExecutionStatus::Queued);
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let execution_repo =
+            Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: None,
+            stdout: String::new(),
+            stderr: "killed".to_string(),
+            timed_out: true,
+        }));
+
+        let finished =
+            SProcessExecutionJobUseCase::new(project_repo, execution_repo, sandbox, Some(5))
+                .execute(job_for(&execution))
+                .unwrap();
+
+        assert_eq!(finished.status, EExecutionStatus::TimedOut);
+        assert_eq!(finished.error_code.as_deref(), Some("EXECUTION_TIMED_OUT"));
+    }
+
+    #[test]
+    fn returns_error_when_execution_does_not_exist() {
+        let project = sample_project();
+        let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
+        let execution_repo = Arc::new(FakeExecutionRepository::new());
+        let sandbox = Arc::new(FakeSandboxRunner::succeeding(SSandboxOutput {
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+        }));
+
+        let result = SProcessExecutionJobUseCase::new(
+            project_repo,
+            execution_repo,
+            sandbox,
+            Some(30),
+        )
+        .execute(SExecutionJob {
+            execution_id: uuid::Uuid::new_v4(),
+            project_id: project.id,
+            session_id: project.session_id,
+        });
+
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("execution not found")
+        );
+    }
+}
