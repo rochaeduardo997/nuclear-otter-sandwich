@@ -16,3 +16,58 @@ impl SFindProjectByIdUseCase {
         self.project_repo.find_by_id(project_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::project::value_object::language::ELanguage;
+    use crate::shared::mocks::project_repository::FakeProjectRepository;
+
+    fn sample_project() -> SProject {
+        SProject {
+            id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            name: "demo".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        }
+    }
+
+    #[test]
+    fn returns_project_when_found() {
+        let project = sample_project();
+        let repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
+        let use_case = SFindProjectByIdUseCase::new(repo);
+
+        let found = use_case
+            .execute(project.id)
+            .expect("should find project")
+            .expect("project should exist");
+
+        assert_eq!(found.id, project.id);
+        assert_eq!(found.name, "demo");
+        assert_eq!(found.language, ELanguage::PY);
+    }
+
+    #[test]
+    fn returns_none_when_project_does_not_exist() {
+        let repo = Arc::new(FakeProjectRepository::new());
+        let use_case = SFindProjectByIdUseCase::new(repo);
+
+        let found = use_case
+            .execute(uuid::Uuid::new_v4())
+            .expect("should not error");
+
+        assert!(found.is_none());
+    }
+
+    #[test]
+    fn returns_error_when_repository_fails() {
+        let repo = Arc::new(FakeProjectRepository::failing());
+        let use_case = SFindProjectByIdUseCase::new(repo);
+
+        let result = use_case.execute(uuid::Uuid::new_v4());
+
+        assert!(result.is_err());
+    }
+}

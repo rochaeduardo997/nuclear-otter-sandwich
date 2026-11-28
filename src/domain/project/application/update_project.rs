@@ -42,3 +42,85 @@ impl SUpdateProjectUseCase {
             .update(updated, input.session_id, input.user_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::mocks::project_repository::FakeProjectRepository;
+
+    fn sample_project() -> SProject {
+        SProject {
+            id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            name: "old-name".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        }
+    }
+
+    #[test]
+    fn updates_existing_project() {
+        let project = sample_project();
+        let project_id = project.id;
+        let repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
+        let use_case = SUpdateProjectUseCase::new(repo.clone());
+        let new_session_id = uuid::Uuid::new_v4();
+
+        let updated = use_case
+            .execute(SUpdateProjectInput {
+                project_id,
+                session_id: new_session_id,
+                user_id: None,
+                name: "new-name".to_string(),
+                language: ELanguage::NODEJS,
+                folders: vec![],
+            })
+            .expect("should update project");
+
+        assert_eq!(updated.id, project_id);
+        assert_eq!(updated.name, "new-name");
+        assert_eq!(updated.session_id, new_session_id);
+        assert_eq!(updated.language, ELanguage::NODEJS);
+        assert_eq!(repo.count(), 1);
+    }
+
+    #[test]
+    fn returns_error_when_project_does_not_exist() {
+        let repo = Arc::new(FakeProjectRepository::new());
+        let use_case = SUpdateProjectUseCase::new(repo);
+
+        let result = use_case.execute(SUpdateProjectInput {
+            project_id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            user_id: None,
+            name: "new-name".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        });
+
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("project not found")
+        );
+    }
+
+    #[test]
+    fn returns_error_when_repository_fails() {
+        let repo = Arc::new(FakeProjectRepository::failing());
+        let use_case = SUpdateProjectUseCase::new(repo);
+
+        let result = use_case.execute(SUpdateProjectInput {
+            project_id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            user_id: None,
+            name: "new-name".to_string(),
+            language: ELanguage::PY,
+            folders: vec![],
+        });
+
+        assert!(result.is_err());
+    }
+}
