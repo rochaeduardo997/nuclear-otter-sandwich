@@ -12,8 +12,11 @@ impl SFindProjectByIdUseCase {
         Self { project_repo }
     }
 
-    pub fn execute(&self, project_id: uuid::Uuid) -> Result<Option<SProject>, anyhow::Error> {
-        self.project_repo.find_by_id(project_id)
+    pub async fn execute(
+        &self,
+        project_id: uuid::Uuid,
+    ) -> Result<Option<SProject>, anyhow::Error> {
+        self.project_repo.find_by_id(project_id).await
     }
 }
 
@@ -33,14 +36,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn returns_project_when_found() {
+    #[tokio::test]
+    async fn returns_project_when_found() {
         let project = sample_project();
         let repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
         let use_case = SFindProjectByIdUseCase::new(repo);
 
         let found = use_case
             .execute(project.id)
+            .await
             .expect("should find project")
             .expect("project should exist");
 
@@ -49,24 +53,25 @@ mod tests {
         assert_eq!(found.language, ELanguage::PY);
     }
 
-    #[test]
-    fn returns_none_when_project_does_not_exist() {
+    #[tokio::test]
+    async fn returns_none_when_project_does_not_exist() {
         let repo = Arc::new(FakeProjectRepository::new());
         let use_case = SFindProjectByIdUseCase::new(repo);
 
         let found = use_case
             .execute(uuid::Uuid::new_v4())
+            .await
             .expect("should not error");
 
         assert!(found.is_none());
     }
 
-    #[test]
-    fn returns_error_when_repository_fails() {
+    #[tokio::test]
+    async fn returns_error_when_repository_fails() {
         let repo = Arc::new(FakeProjectRepository::failing());
         let use_case = SFindProjectByIdUseCase::new(repo);
 
-        let result = use_case.execute(uuid::Uuid::new_v4());
+        let result = use_case.execute(uuid::Uuid::new_v4()).await;
 
         assert!(result.is_err());
     }

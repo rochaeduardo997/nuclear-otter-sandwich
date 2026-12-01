@@ -23,7 +23,7 @@ impl SCreateProjectUseCase {
         Self { project_repo }
     }
 
-    pub fn execute(&self, input: SCreateProjectInput) -> Result<SProject, anyhow::Error> {
+    pub async fn execute(&self, input: SCreateProjectInput) -> Result<SProject, anyhow::Error> {
         let project = SProject {
             id: uuid::Uuid::new_v4(),
             session_id: input.session_id,
@@ -34,6 +34,7 @@ impl SCreateProjectUseCase {
 
         self.project_repo
             .create(project, input.session_id, input.user_id)
+            .await
     }
 }
 
@@ -49,6 +50,7 @@ mod tests {
             name: "src".to_string(),
             folder: vec![],
             files: vec![SFile {
+                id: uuid::Uuid::new_v4(),
                 name: "main.py".to_string(),
                 size: 12,
                 content: "print('hi')".to_string(),
@@ -58,8 +60,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn creates_project_and_persists_in_repository() {
+    #[tokio::test]
+    async fn creates_project_and_persists_in_repository() {
         let repo = Arc::new(FakeProjectRepository::new());
         let use_case = SCreateProjectUseCase::new(repo.clone());
         let session_id = uuid::Uuid::new_v4();
@@ -72,7 +74,10 @@ mod tests {
             folders: vec![],
         };
 
-        let project = use_case.execute(input).expect("should create project");
+        let project = use_case
+            .execute(input)
+            .await
+            .expect("should create project");
 
         assert_eq!(project.name, "my-python-app");
         assert_eq!(project.session_id, session_id);
@@ -82,6 +87,7 @@ mod tests {
 
         let stored = repo
             .find_by_id(project.id)
+            .await
             .expect("find_by_id should succeed")
             .expect("created project should be stored");
         assert_eq!(stored.id, project.id);
@@ -90,8 +96,8 @@ mod tests {
         assert_eq!(stored.language, ELanguage::PY);
     }
 
-    #[test]
-    fn creates_project_with_folders_and_user_id() {
+    #[tokio::test]
+    async fn creates_project_with_folders_and_user_id() {
         let repo = Arc::new(FakeProjectRepository::new());
         let use_case = SCreateProjectUseCase::new(repo.clone());
         let session_id = uuid::Uuid::new_v4();
@@ -106,6 +112,7 @@ mod tests {
                 language: ELanguage::NODEJS,
                 folders: folders.clone(),
             })
+            .await
             .expect("should create project");
 
         assert_eq!(project.language, ELanguage::NODEJS);
@@ -116,6 +123,7 @@ mod tests {
 
         let stored = repo
             .find_by_id(project.id)
+            .await
             .expect("find_by_id should succeed")
             .expect("created project should be stored");
         assert_eq!(stored.folders.len(), 1);
@@ -123,8 +131,8 @@ mod tests {
         assert_eq!(stored.folders[0].files[0].path, "src/main.py");
     }
 
-    #[test]
-    fn creates_multiple_projects_with_unique_ids() {
+    #[tokio::test]
+    async fn creates_multiple_projects_with_unique_ids() {
         let repo = Arc::new(FakeProjectRepository::new());
         let use_case = SCreateProjectUseCase::new(repo.clone());
         let session_id = uuid::Uuid::new_v4();
@@ -137,6 +145,7 @@ mod tests {
                 language: ELanguage::PY,
                 folders: vec![],
             })
+            .await
             .expect("should create first project");
         let second = use_case
             .execute(SCreateProjectInput {
@@ -146,24 +155,25 @@ mod tests {
                 language: ELanguage::CCPP,
                 folders: vec![],
             })
+            .await
             .expect("should create second project");
 
         assert_ne!(first.id, second.id);
         assert_eq!(repo.count(), 2);
-        assert!(repo.find_by_id(first.id).unwrap().is_some());
-        assert!(repo.find_by_id(second.id).unwrap().is_some());
+        assert!(repo.find_by_id(first.id).await.unwrap().is_some());
+        assert!(repo.find_by_id(second.id).await.unwrap().is_some());
         assert_eq!(
-            repo.find_by_id(first.id).unwrap().unwrap().name,
+            repo.find_by_id(first.id).await.unwrap().unwrap().name,
             "first"
         );
         assert_eq!(
-            repo.find_by_id(second.id).unwrap().unwrap().language,
+            repo.find_by_id(second.id).await.unwrap().unwrap().language,
             ELanguage::CCPP
         );
     }
 
-    #[test]
-    fn returns_error_when_repository_fails() {
+    #[tokio::test]
+    async fn returns_error_when_repository_fails() {
         let repo = Arc::new(FakeProjectRepository::failing());
         let use_case = SCreateProjectUseCase::new(repo.clone());
 
@@ -175,12 +185,13 @@ mod tests {
             folders: vec![],
         };
 
-        let result = use_case.execute(input);
+        let result = use_case.execute(input).await;
 
         assert!(result.is_err());
         assert_eq!(repo.count(), 0);
         assert!(
             repo.find_by_id(uuid::Uuid::new_v4())
+                .await
                 .expect_err("failing repo should error on find")
                 .to_string()
                 .contains("database unavailable")

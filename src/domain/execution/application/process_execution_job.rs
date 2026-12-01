@@ -31,7 +31,7 @@ impl SProcessExecutionJobUseCase {
         }
     }
 
-    pub fn execute(&self, job: SExecutionJob) -> Result<SExecution, anyhow::Error> {
+    pub async fn execute(&self, job: SExecutionJob) -> Result<SExecution, anyhow::Error> {
         let mut execution = self
             .execution_repo
             .find_by_id(job.execution_id)?
@@ -45,7 +45,7 @@ impl SProcessExecutionJobUseCase {
         execution.started_at = Some(Utc::now());
         execution = self.execution_repo.update(execution)?;
 
-        let project = match self.project_repo.find_by_id(job.project_id)? {
+        let project = match self.project_repo.find_by_id(job.project_id).await? {
             Some(project) => project,
             None => {
                 execution.status = EExecutionStatus::Failure;
@@ -143,8 +143,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn marks_success_when_sandbox_exits_zero() {
+    #[tokio::test]
+    async fn marks_success_when_sandbox_exits_zero() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Queued);
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
@@ -164,6 +164,7 @@ mod tests {
             Some(30),
         )
         .execute(job_for(&execution))
+        .await
         .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::Success);
@@ -173,8 +174,8 @@ mod tests {
         assert!(finished.finished_at.is_some());
     }
 
-    #[test]
-    fn marks_failure_on_non_zero_exit() {
+    #[tokio::test]
+    async fn marks_failure_on_non_zero_exit() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Queued);
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
@@ -194,6 +195,7 @@ mod tests {
             Some(30),
         )
         .execute(job_for(&execution))
+        .await
         .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::Failure);
@@ -202,8 +204,8 @@ mod tests {
         assert_eq!(finished.stderr.as_deref(), Some("boom\n"));
     }
 
-    #[test]
-    fn marks_failure_on_sandbox_error() {
+    #[tokio::test]
+    async fn marks_failure_on_sandbox_error() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Queued);
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
@@ -218,6 +220,7 @@ mod tests {
             Some(30),
         )
         .execute(job_for(&execution))
+        .await
         .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::Failure);
@@ -231,8 +234,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn marks_failure_when_project_is_missing() {
+    #[tokio::test]
+    async fn marks_failure_when_project_is_missing() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Queued);
         let project_repo = Arc::new(FakeProjectRepository::new());
@@ -252,14 +255,15 @@ mod tests {
             Some(30),
         )
         .execute(job_for(&execution))
+        .await
         .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::Failure);
         assert_eq!(finished.error_code.as_deref(), Some("PROJECT_NOT_FOUND"));
     }
 
-    #[test]
-    fn skips_when_execution_is_not_queued() {
+    #[tokio::test]
+    async fn skips_when_execution_is_not_queued() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Success);
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
@@ -279,14 +283,15 @@ mod tests {
             Some(30),
         )
         .execute(job_for(&execution))
+        .await
         .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::Success);
         assert!(finished.stdout.is_none());
     }
 
-    #[test]
-    fn marks_timed_out_when_sandbox_times_out() {
+    #[tokio::test]
+    async fn marks_timed_out_when_sandbox_times_out() {
         let project = sample_project();
         let execution = sample_execution(&project, EExecutionStatus::Queued);
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project]));
@@ -302,14 +307,15 @@ mod tests {
         let finished =
             SProcessExecutionJobUseCase::new(project_repo, execution_repo, sandbox, Some(5))
                 .execute(job_for(&execution))
+                .await
                 .unwrap();
 
         assert_eq!(finished.status, EExecutionStatus::TimedOut);
         assert_eq!(finished.error_code.as_deref(), Some("EXECUTION_TIMED_OUT"));
     }
 
-    #[test]
-    fn returns_error_when_execution_does_not_exist() {
+    #[tokio::test]
+    async fn returns_error_when_execution_does_not_exist() {
         let project = sample_project();
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
         let execution_repo = Arc::new(FakeExecutionRepository::new());
@@ -330,7 +336,8 @@ mod tests {
             execution_id: uuid::Uuid::new_v4(),
             project_id: project.id,
             session_id: project.session_id,
-        });
+        })
+        .await;
 
         assert!(result.is_err());
         assert!(

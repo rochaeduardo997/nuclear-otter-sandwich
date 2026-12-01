@@ -36,13 +36,14 @@ impl SEnqueueProjectExecutionUseCase {
         }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         input: SEnqueueProjectExecutionInput,
     ) -> Result<SExecution, anyhow::Error> {
         let project = self
             .project_repo
-            .find_by_id(input.project_id)?
+            .find_meta_by_id(input.project_id)
+            .await?
             .ok_or_else(|| anyhow::anyhow!("project not found"))?;
 
         let execution = SExecution {
@@ -97,8 +98,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn creates_queued_execution_and_puts_job_in_queue() {
+    #[tokio::test]
+    async fn creates_queued_execution_and_puts_job_in_queue() {
         let project = sample_project();
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
         let execution_repo = Arc::new(FakeExecutionRepository::new());
@@ -116,6 +117,7 @@ mod tests {
                 user_id: None,
                 execution_code: "python main.py".to_string(),
             })
+            .await
             .expect("should enqueue execution");
 
         assert_eq!(execution.status, EExecutionStatus::Queued);
@@ -127,8 +129,8 @@ mod tests {
         assert_eq!(job.project_id, project.id);
     }
 
-    #[test]
-    fn returns_error_when_project_does_not_exist() {
+    #[tokio::test]
+    async fn returns_error_when_project_does_not_exist() {
         let project_repo = Arc::new(FakeProjectRepository::new());
         let execution_repo = Arc::new(FakeExecutionRepository::new());
         let queue = Arc::new(FakeExecutionQueue::new());
@@ -136,12 +138,14 @@ mod tests {
         let use_case =
             SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo.clone(), queue);
 
-        let result = use_case.execute(SEnqueueProjectExecutionInput {
-            project_id: uuid::Uuid::new_v4(),
-            session_id: uuid::Uuid::new_v4(),
-            user_id: None,
-            execution_code: "python main.py".to_string(),
-        });
+        let result = use_case
+            .execute(SEnqueueProjectExecutionInput {
+                project_id: uuid::Uuid::new_v4(),
+                session_id: uuid::Uuid::new_v4(),
+                user_id: None,
+                execution_code: "python main.py".to_string(),
+            })
+            .await;
 
         assert!(result.is_err());
         assert!(
@@ -153,26 +157,28 @@ mod tests {
         assert_eq!(execution_repo.count(), 0);
     }
 
-    #[test]
-    fn returns_error_when_project_repository_fails() {
+    #[tokio::test]
+    async fn returns_error_when_project_repository_fails() {
         let project_repo = Arc::new(FakeProjectRepository::failing());
         let execution_repo = Arc::new(FakeExecutionRepository::new());
         let queue = Arc::new(FakeExecutionQueue::new());
 
         let use_case = SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo, queue);
 
-        let result = use_case.execute(SEnqueueProjectExecutionInput {
-            project_id: uuid::Uuid::new_v4(),
-            session_id: uuid::Uuid::new_v4(),
-            user_id: None,
-            execution_code: "python main.py".to_string(),
-        });
+        let result = use_case
+            .execute(SEnqueueProjectExecutionInput {
+                project_id: uuid::Uuid::new_v4(),
+                session_id: uuid::Uuid::new_v4(),
+                user_id: None,
+                execution_code: "python main.py".to_string(),
+            })
+            .await;
 
         assert!(result.is_err());
     }
 
-    #[test]
-    fn returns_error_when_execution_repository_fails() {
+    #[tokio::test]
+    async fn returns_error_when_execution_repository_fails() {
         let project = sample_project();
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
         let execution_repo = Arc::new(FakeExecutionRepository::failing());
@@ -180,35 +186,36 @@ mod tests {
 
         let use_case = SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo, queue);
 
-        let result = use_case.execute(SEnqueueProjectExecutionInput {
-            project_id: project.id,
-            session_id: project.session_id,
-            user_id: None,
-            execution_code: "python main.py".to_string(),
-        });
+        let result = use_case
+            .execute(SEnqueueProjectExecutionInput {
+                project_id: project.id,
+                session_id: project.session_id,
+                user_id: None,
+                execution_code: "python main.py".to_string(),
+            })
+            .await;
 
         assert!(result.is_err());
     }
 
-    #[test]
-    fn returns_error_when_queue_fails() {
+    #[tokio::test]
+    async fn returns_error_when_queue_fails() {
         let project = sample_project();
         let project_repo = Arc::new(FakeProjectRepository::with_projects(vec![project.clone()]));
         let execution_repo = Arc::new(FakeExecutionRepository::new());
         let queue = Arc::new(FakeExecutionQueue::failing());
 
-        let use_case = SEnqueueProjectExecutionUseCase::new(
-            project_repo,
-            execution_repo.clone(),
-            queue,
-        );
+        let use_case =
+            SEnqueueProjectExecutionUseCase::new(project_repo, execution_repo.clone(), queue);
 
-        let result = use_case.execute(SEnqueueProjectExecutionInput {
-            project_id: project.id,
-            session_id: project.session_id,
-            user_id: None,
-            execution_code: "python main.py".to_string(),
-        });
+        let result = use_case
+            .execute(SEnqueueProjectExecutionInput {
+                project_id: project.id,
+                session_id: project.session_id,
+                user_id: None,
+                execution_code: "python main.py".to_string(),
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(execution_repo.count(), 1);
