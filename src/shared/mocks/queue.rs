@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::domain::execution::value_object::execution_job::SExecutionJob;
@@ -27,8 +28,9 @@ impl FakeExecutionQueue {
     }
 }
 
+#[async_trait]
 impl IQueue<SExecutionJob> for FakeExecutionQueue {
-    fn enqueue(&self, job: SExecutionJob) -> Result<(), anyhow::Error> {
+    async fn enqueue(&self, job: SExecutionJob) -> Result<(), anyhow::Error> {
         if self.should_fail {
             return Err(anyhow::anyhow!("queue unavailable"));
         }
@@ -36,18 +38,21 @@ impl IQueue<SExecutionJob> for FakeExecutionQueue {
         Ok(())
     }
 
-    fn dequeue(&self) -> Result<Option<SExecutionJob>, anyhow::Error> {
+    async fn dequeue(&self) -> Result<Option<SExecutionJob>, anyhow::Error> {
         if self.should_fail {
             return Err(anyhow::anyhow!("queue unavailable"));
         }
         Ok(self.jobs.lock().unwrap().pop_front())
     }
 
-    fn cancel(&self, job_id: Uuid) -> Result<(), anyhow::Error> {
+    async fn cancel(&self, job_id: Uuid) -> Result<(), anyhow::Error> {
         if self.should_fail {
             return Err(anyhow::anyhow!("queue unavailable"));
         }
-        self.jobs.lock().unwrap().retain(|j| j.execution_id != job_id);
+        self.jobs
+            .lock()
+            .unwrap()
+            .retain(|j| j.execution_id != job_id);
         Ok(())
     }
 }

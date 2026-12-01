@@ -1,3 +1,5 @@
+use async_trait::async_trait;
+
 use crate::domain::sandbox::sandbox_runner::{ISandboxRunner, SSandboxInput, SSandboxOutput};
 
 pub struct FakeSandboxRunner {
@@ -16,8 +18,9 @@ impl FakeSandboxRunner {
     }
 }
 
+#[async_trait]
 impl ISandboxRunner for FakeSandboxRunner {
-    fn run(&self, _input: SSandboxInput) -> Result<SSandboxOutput, anyhow::Error> {
+    async fn run(&self, _input: SSandboxInput) -> Result<SSandboxOutput, anyhow::Error> {
         match &self.result {
             Ok(output) => Ok(output.clone()),
             Err(msg) => Err(anyhow::anyhow!("{}", msg)),
