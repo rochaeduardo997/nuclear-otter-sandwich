@@ -1,5 +1,5 @@
-//! Smoke runner: enqueue 30 jobs (10× PY / NODEJS / CCPP) on NATS and drain them
-//! with 20 competing workers (up to 20 in flight) via
+//! Smoke runner: enqueue 99 jobs (33× PY / NODEJS / CCPP) on NATS and drain them
+//! with 30 competing workers (up to 30 in flight) via
 //! `NatsExecutionQueue` + `MicrosandboxRunner`.
 //!
 //! Each language computes fib(5) and factorial(5) (no network I/O):
@@ -36,8 +36,8 @@ use tokio::sync::{Barrier, mpsc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-const PER_LANGUAGE: usize = 10;
-const WORKER_COUNT: usize = 1;
+const PER_LANGUAGE: usize = 33;
+const WORKER_COUNT: usize = 30;
 /// Outer deadline around the whole sandbox run (create + exec + stop).
 const RUN_TIMEOUT_SECS: u64 = 90;
 
@@ -262,10 +262,10 @@ struct JobResult {
 async fn main() -> anyhow::Result<()> {
     let templates = cases();
     let total_jobs = PER_LANGUAGE * templates.len();
-    assert_eq!(total_jobs, 30);
+    assert_eq!(total_jobs, 99);
 
     let config = queue_config();
-    let producer = NatsExecutionQueue::connect(config.clone())
+    let producer = NatsExecutionQueue::connect_publisher(config.clone())
         .await
         .map_err(|err| {
             anyhow::anyhow!(
@@ -303,6 +303,8 @@ async fn main() -> anyhow::Result<()> {
 
     let (result_tx, mut result_rx) = mpsc::channel::<JobResult>(total_jobs);
     let completed = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
     // Workers must subscribe before publish (core NATS has no persistence).
     let ready = Arc::new(Barrier::new(WORKER_COUNT + 1));
     let mut workers = JoinSet::new();
@@ -313,6 +315,8 @@ async fn main() -> anyhow::Result<()> {
         let catalog = Arc::clone(&catalog);
         let ready = Arc::clone(&ready);
         let completed = Arc::clone(&completed);
+        let in_flight = Arc::clone(&in_flight);
+        let peak_in_flight = Arc::clone(&peak_in_flight);
         let result_tx = result_tx.clone();
 
         workers.spawn(async move {
@@ -359,6 +363,8 @@ async fn main() -> anyhow::Result<()> {
                 );
 
                 let started = Instant::now();
+                let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_in_flight.fetch_max(current, Ordering::SeqCst);
                 let run = runner.run(SSandboxInput {
                     execution_id: job.execution_id,
                     language: case.language,
@@ -399,6 +405,7 @@ async fn main() -> anyhow::Result<()> {
                             error: Some(format!("sandbox run timed out after {RUN_TIMEOUT_SECS}s")),
                         },
                     };
+                in_flight.fetch_sub(1, Ordering::SeqCst);
 
                 completed.fetch_add(1, Ordering::SeqCst);
                 if result_tx.send(result).await.is_err() {
@@ -412,6 +419,7 @@ async fn main() -> anyhow::Result<()> {
     drop(result_tx);
 
     ready.wait().await;
+    let wall = Instant::now();
     println!(
         "enqueueing {total_jobs} jobs ({}×{}) on {} ({}) with {WORKER_COUNT} workers",
         PER_LANGUAGE,
@@ -425,7 +433,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut ok_by_label: HashMap<&'static str, usize> = HashMap::new();
     let mut failures = Vec::new();
-    let wall = Instant::now();
+    let mut job_elapsed = Vec::with_capacity(total_jobs);
 
     for _ in 0..total_jobs {
         let Some(result) = result_rx.recv().await else {
@@ -436,6 +444,7 @@ async fn main() -> anyhow::Result<()> {
             );
         };
 
+        job_elapsed.push(result.elapsed);
         match result.error {
             None => {
                 *ok_by_label.entry(result.label).or_default() += 1;
@@ -458,13 +467,34 @@ async fn main() -> anyhow::Result<()> {
     workers.abort_all();
     while workers.join_next().await.is_some() {}
 
+    let ran = ok_by_label.values().sum::<usize>();
+    let wall_elapsed = wall.elapsed();
+    let min_job = job_elapsed.iter().copied().min().unwrap_or(Duration::ZERO);
+    let max_job = job_elapsed.iter().copied().max().unwrap_or(Duration::ZERO);
+    let avg_job = if job_elapsed.is_empty() {
+        Duration::ZERO
+    } else {
+        job_elapsed.iter().copied().sum::<Duration>() / job_elapsed.len() as u32
+    };
+    let jobs_per_sec = if wall_elapsed.is_zero() {
+        0.0
+    } else {
+        total_jobs as f64 / wall_elapsed.as_secs_f64()
+    };
+
+    println!("metrics");
+    println!("  ran {ran}/{total_jobs}  failures {}", failures.len());
+    println!("  wall {wall_elapsed:?}  throughput {jobs_per_sec:.2} jobs/s");
     println!(
-        "summary wall={:?} PY={} NODEJS={} CCPP={} failures={}",
-        wall.elapsed(),
+        "  peak_in_flight {} / {WORKER_COUNT} workers",
+        peak_in_flight.load(Ordering::SeqCst)
+    );
+    println!("  job min {min_job:?}  avg {avg_job:?}  max {max_job:?}");
+    println!(
+        "  PY {}  NODEJS {}  CCPP {}",
         ok_by_label.get("PY").copied().unwrap_or(0),
         ok_by_label.get("NODEJS").copied().unwrap_or(0),
         ok_by_label.get("CCPP").copied().unwrap_or(0),
-        failures.len()
     );
 
     if failures.is_empty()
