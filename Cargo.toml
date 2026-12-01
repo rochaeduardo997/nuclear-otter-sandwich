@@ -5,14 +5,18 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.104"
+async-nats = "0.53"
 async-trait = "0.1.89"
 axum = "0.8.9"
+bytes = "1"
 chrono = { version = "0.4.45", features = ["serde"] }
 diesel = { version = "2.2", features = ["sqlite", "postgres", "returning_clauses_for_sqlite_3_35"] }
 diesel_migrations = { version = "2.2", features = ["sqlite", "postgres"] }
+futures-util = "0.3"
 libsqlite3-sys = { version = "0.30", features = ["bundled"] }
+microsandbox = "0.8.4"
 pq-sys = { version = "0.7", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }

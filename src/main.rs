@@ -1,9 +1,5 @@
-mod domain;
-mod infra;
-mod shared;
-
-use infra::diesel::db::DbPool;
-use infra::diesel::repositories::SqlProjectRepository;
+use nuclear_otter_sandwich::infra::diesel::db::DbPool;
+use nuclear_otter_sandwich::infra::diesel::repositories::SqlProjectRepository;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
