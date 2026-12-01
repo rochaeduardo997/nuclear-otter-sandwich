@@ -2,39 +2,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use crate::domain::project::value_object::language::ELanguage;
 use crate::domain::sandbox::sandbox_runner::{ISandboxRunner, SSandboxInput, SSandboxOutput};
-
-#[derive(Debug, Clone)]
-pub struct MicrosandboxRunnerConfig {
-    pub cpus: u32,
-    pub memory_mb: u32,
-    pub python_image: String,
-    pub nodejs_image: String,
-    pub ccpp_image: String,
-}
-
-impl Default for MicrosandboxRunnerConfig {
-    fn default() -> Self {
-        Self {
-            cpus: 1,
-            memory_mb: 512,
-            python_image: "python".to_string(),
-            nodejs_image: "node".to_string(),
-            ccpp_image: "gcc".to_string(),
-        }
-    }
-}
-
-impl MicrosandboxRunnerConfig {
-    pub fn image_for(&self, language: &ELanguage) -> &str {
-        match language {
-            ELanguage::PY => &self.python_image,
-            ELanguage::NODEJS => &self.nodejs_image,
-            ELanguage::CCPP => &self.ccpp_image,
-        }
-    }
-}
+use crate::infra::microsandbox::config::MicrosandboxRunnerConfig;
 
 #[derive(Debug, Clone)]
 enum FakeOutcome {
@@ -42,6 +11,7 @@ enum FakeOutcome {
     Error(String),
 }
 
+/// Stand-in for [`super::runner::MicrosandboxRunner`].
 pub struct FakeMicrosandboxRunner {
     config: MicrosandboxRunnerConfig,
     outcome: FakeOutcome,
@@ -107,6 +77,7 @@ impl ISandboxRunner for FakeMicrosandboxRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::project::value_object::language::ELanguage;
     use uuid::Uuid;
 
     fn sample_input(language: ELanguage) -> SSandboxInput {
@@ -162,7 +133,10 @@ mod tests {
     #[tokio::test]
     async fn propagates_failure() {
         let runner = FakeMicrosandboxRunner::failing("vm boot failed");
-        let err = runner.run(sample_input(ELanguage::CCPP)).await.unwrap_err();
+        let err = runner
+            .run(sample_input(ELanguage::CCPP))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("vm boot failed"));
         assert_eq!(runner.last_image().as_deref(), Some("gcc"));
     }

@@ -1,11 +1,12 @@
-//! Microsandbox adapter layer.
+//! Microsandbox adapter layer ([SDK](https://github.com/superradcompany/microsandbox)).
 //!
-//! Real runtime: [`microsandbox`](https://github.com/superradcompany/microsandbox) SDK
-//! (`Sandbox::builder(...).create()` → write project files → `exec` / `shell` → `stop`).
-//!
-//! For now we ship an in-process fake that mirrors that lifecycle so workers can be wired
-//! without requiring microVMs locally.
+//! Real path: [`runner::MicrosandboxRunner`].
+//! Local stand-in: [`fake::FakeMicrosandboxRunner`].
 
+pub mod config;
 pub mod fake;
+pub mod runner;
 
-pub use fake::{FakeMicrosandboxRunner, MicrosandboxRunnerConfig};
+pub use config::MicrosandboxRunnerConfig;
+pub use fake::FakeMicrosandboxRunner;
+pub use runner::MicrosandboxRunner;
