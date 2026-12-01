@@ -29,7 +29,10 @@ impl SCancelExecutionUseCase {
         }
     }
 
-    pub fn execute(&self, input: SCancelExecutionInput) -> Result<SExecution, anyhow::Error> {
+    pub async fn execute(
+        &self,
+        input: SCancelExecutionInput,
+    ) -> Result<SExecution, anyhow::Error> {
         let mut execution = self
             .execution_repo
             .find_by_id(input.execution_id)?
@@ -38,7 +41,7 @@ impl SCancelExecutionUseCase {
         let cancelled_at = Utc::now();
         execution.cancel(input.user_id, cancelled_at)?;
 
-        self.queue.cancel(input.execution_id)?;
+        self.queue.cancel(input.execution_id).await?;
 
         self.execution_repo
             .cancel(input.execution_id, input.user_id, cancelled_at)
@@ -73,8 +76,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancels_queued_execution_removes_from_queue_and_sets_metadata() {
+    #[tokio::test]
+    async fn cancels_queued_execution_removes_from_queue_and_sets_metadata() {
         let execution = sample_execution(EExecutionStatus::Queued);
         let execution_repo =
             Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
@@ -85,6 +88,7 @@ mod tests {
                 project_id: execution.project_id,
                 session_id: execution.session_id,
             })
+            .await
             .unwrap();
 
         let user_id = uuid::Uuid::new_v4();
@@ -94,17 +98,18 @@ mod tests {
                 execution_id: execution.id,
                 user_id,
             })
+            .await
             .unwrap();
 
         assert_eq!(cancelled.status, EExecutionStatus::Cancelled);
         assert_eq!(cancelled.cancelled_by, Some(user_id));
         assert!(cancelled.cancelled_at.is_some());
         assert!(cancelled.finished_at.is_some());
-        assert!(queue.dequeue().unwrap().is_none());
+        assert!(queue.dequeue().await.unwrap().is_none());
     }
 
-    #[test]
-    fn cancels_running_execution() {
+    #[tokio::test]
+    async fn cancels_running_execution() {
         let execution = sample_execution(EExecutionStatus::Running);
         let execution_repo =
             Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
@@ -116,22 +121,25 @@ mod tests {
                 execution_id: execution.id,
                 user_id,
             })
+            .await
             .unwrap();
 
         assert_eq!(cancelled.status, EExecutionStatus::Cancelled);
         assert_eq!(cancelled.cancelled_by, Some(user_id));
     }
 
-    #[test]
-    fn returns_error_when_execution_does_not_exist() {
+    #[tokio::test]
+    async fn returns_error_when_execution_does_not_exist() {
         let execution_repo = Arc::new(FakeExecutionRepository::new());
         let queue = Arc::new(FakeExecutionQueue::new());
         let use_case = SCancelExecutionUseCase::new(execution_repo, queue);
 
-        let result = use_case.execute(SCancelExecutionInput {
-            execution_id: uuid::Uuid::new_v4(),
-            user_id: uuid::Uuid::new_v4(),
-        });
+        let result = use_case
+            .execute(SCancelExecutionInput {
+                execution_id: uuid::Uuid::new_v4(),
+                user_id: uuid::Uuid::new_v4(),
+            })
+            .await;
 
         assert!(result.is_err());
         assert!(
@@ -142,18 +150,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn returns_error_when_execution_already_finished() {
+    #[tokio::test]
+    async fn returns_error_when_execution_already_finished() {
         let execution = sample_execution(EExecutionStatus::Success);
         let execution_repo =
             Arc::new(FakeExecutionRepository::with_executions(vec![execution.clone()]));
         let queue = Arc::new(FakeExecutionQueue::new());
         let use_case = SCancelExecutionUseCase::new(execution_repo, queue);
 
-        let result = use_case.execute(SCancelExecutionInput {
-            execution_id: execution.id,
-            user_id: uuid::Uuid::new_v4(),
-        });
+        let result = use_case
+            .execute(SCancelExecutionInput {
+                execution_id: execution.id,
+                user_id: uuid::Uuid::new_v4(),
+            })
+            .await;
 
         assert!(result.is_err());
         assert!(
@@ -164,16 +174,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn returns_error_when_repository_fails() {
+    #[tokio::test]
+    async fn returns_error_when_repository_fails() {
         let execution_repo = Arc::new(FakeExecutionRepository::failing());
         let queue = Arc::new(FakeExecutionQueue::new());
         let use_case = SCancelExecutionUseCase::new(execution_repo, queue);
 
-        let result = use_case.execute(SCancelExecutionInput {
-            execution_id: uuid::Uuid::new_v4(),
-            user_id: uuid::Uuid::new_v4(),
-        });
+        let result = use_case
+            .execute(SCancelExecutionInput {
+                execution_id: uuid::Uuid::new_v4(),
+                user_id: uuid::Uuid::new_v4(),
+            })
+            .await;
 
         assert!(result.is_err());
     }

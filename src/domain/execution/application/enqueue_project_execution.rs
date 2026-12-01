@@ -73,7 +73,7 @@ impl SEnqueueProjectExecutionUseCase {
             session_id: created.session_id,
         };
 
-        self.queue.enqueue(job)?;
+        self.queue.enqueue(job).await?;
 
         Ok(created)
     }
@@ -124,7 +124,11 @@ mod tests {
         assert_eq!(execution.project_id, project.id);
         assert_eq!(execution_repo.count(), 1);
 
-        let job = queue.dequeue().unwrap().expect("job should be queued");
+        let job = queue
+            .dequeue()
+            .await
+            .unwrap()
+            .expect("job should be queued");
         assert_eq!(job.execution_id, execution.id);
         assert_eq!(job.project_id, project.id);
     }

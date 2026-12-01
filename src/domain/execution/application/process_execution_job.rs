@@ -64,7 +64,7 @@ impl SProcessExecutionJobUseCase {
             timeout_secs: self.default_timeout_secs,
         };
 
-        match self.sandbox_runner.run(sandbox_input) {
+        match self.sandbox_runner.run(sandbox_input).await {
             Ok(output) => {
                 execution.finished_at = Some(Utc::now());
                 execution.exit_code = output.exit_code;
