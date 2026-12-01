@@ -6,22 +6,9 @@ use uuid::Uuid;
 
 use crate::domain::execution::value_object::execution_job::SExecutionJob;
 use crate::domain::queue::queue::IQueue;
+use crate::infra::nats::config::NatsQueueConfig;
 
-#[derive(Debug, Clone)]
-pub struct NatsQueueConfig {
-    pub url: String,
-    pub jobs_subject: String,
-}
-
-impl Default for NatsQueueConfig {
-    fn default() -> Self {
-        Self {
-            url: "nats://127.0.0.1:4222".to_string(),
-            jobs_subject: "executions.jobs".to_string(),
-        }
-    }
-}
-
+/// In-memory stand-in for [`super::queue::NatsExecutionQueue`].
 pub struct FakeNatsExecutionQueue {
     config: NatsQueueConfig,
     jobs: Mutex<VecDeque<SExecutionJob>>,

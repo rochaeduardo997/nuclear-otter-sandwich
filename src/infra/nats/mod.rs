@@ -1,12 +1,12 @@
 //! NATS adapter layer (`async-nats`).
 //!
-//! Real runtime will connect with `async_nats::connect(url)` and publish/subscribe
-//! JSON-encoded [`SExecutionJob`](crate::domain::execution::value_object::execution_job::SExecutionJob)
-//! on configured subjects.
-//!
-//! The fake keeps the same config shape and queue semantics so workers can be integrated
-//! before a broker is available.
+//! Real path: [`queue::NatsExecutionQueue`].
+//! Local stand-in: [`fake::FakeNatsExecutionQueue`].
 
+pub mod config;
 pub mod fake;
+pub mod queue;
 
-pub use fake::{FakeNatsExecutionQueue, NatsQueueConfig};
+pub use config::NatsQueueConfig;
+pub use fake::FakeNatsExecutionQueue;
+pub use queue::NatsExecutionQueue;
