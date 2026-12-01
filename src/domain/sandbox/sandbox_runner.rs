@@ -1,3 +1,5 @@
+use async_trait::async_trait;
+
 use crate::domain::project::value_object::folder::SFolder;
 use crate::domain::project::value_object::language::ELanguage;
 
@@ -18,6 +20,7 @@ pub struct SSandboxOutput {
     pub timed_out: bool,
 }
 
+#[async_trait]
 pub trait ISandboxRunner: Send + Sync {
-    fn run(&self, input: SSandboxInput) -> Result<SSandboxOutput, anyhow::Error>;
+    async fn run(&self, input: SSandboxInput) -> Result<SSandboxOutput, anyhow::Error>;
 }
