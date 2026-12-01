@@ -14,15 +14,36 @@ use crate::infra::nats::config::NatsQueueConfig;
 pub struct NatsExecutionQueue {
     client: async_nats::Client,
     config: NatsQueueConfig,
-    subscriber: AsyncMutex<async_nats::Subscriber>,
+    /// `None` on a publisher connection. Joining the queue group there steals
+    /// jobs into a subscription that never calls `dequeue`.
+    subscriber: Option<AsyncMutex<async_nats::Subscriber>>,
     cancelled: Mutex<HashSet<Uuid>>,
 }
 
 impl NatsExecutionQueue {
-    pub async fn connect(config: NatsQueueConfig) -> Result<Self, anyhow::Error> {
-        let client = async_nats::connect(&config.url)
+    async fn connect_client(config: &NatsQueueConfig) -> Result<async_nats::Client, anyhow::Error> {
+        async_nats::connect(&config.url)
             .await
-            .map_err(|err| anyhow::anyhow!("nats connect failed ({}): {err}", config.url))?;
+            .map_err(|err| anyhow::anyhow!("nats connect failed ({}): {err}", config.url))
+    }
+
+    /// Publish-only connection. Does not join `queue_group`.
+    pub async fn connect_publisher(config: NatsQueueConfig) -> Result<Self, anyhow::Error> {
+        let client = Self::connect_client(&config).await?;
+        Ok(Self {
+            client,
+            config,
+            subscriber: None,
+            cancelled: Mutex::new(HashSet::new()),
+        })
+    }
+
+    /// Worker connection. Joins `queue_group` and competes for jobs.
+    ///
+    /// Subscribe before the first publish: core NATS does not persist messages
+    /// that arrive with no member in the group.
+    pub async fn connect(config: NatsQueueConfig) -> Result<Self, anyhow::Error> {
+        let client = Self::connect_client(&config).await?;
         let subscriber = client
             .queue_subscribe(config.jobs_subject.clone(), config.queue_group.clone())
             .await
@@ -37,7 +58,7 @@ impl NatsExecutionQueue {
         Ok(Self {
             client,
             config,
-            subscriber: AsyncMutex::new(subscriber),
+            subscriber: Some(AsyncMutex::new(subscriber)),
             cancelled: Mutex::new(HashSet::new()),
         })
     }
@@ -63,8 +84,14 @@ impl IQueue<SExecutionJob> for NatsExecutionQueue {
     }
 
     async fn dequeue(&self) -> Result<Option<SExecutionJob>, anyhow::Error> {
+        let Some(subscriber_slot) = &self.subscriber else {
+            return Err(anyhow::anyhow!(
+                "nats dequeue called on a publisher connection; use NatsExecutionQueue::connect for workers"
+            ));
+        };
+
         loop {
-            let mut subscriber = self.subscriber.lock().await;
+            let mut subscriber = subscriber_slot.lock().await;
             let Some(message) = subscriber.next().await else {
                 return Ok(None);
             };
