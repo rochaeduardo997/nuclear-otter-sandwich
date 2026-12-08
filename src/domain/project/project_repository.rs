@@ -27,7 +27,6 @@ pub trait IProjectRepository: Send + Sync {
         project_id: uuid::Uuid,
     ) -> Result<Option<SProjectMeta>, anyhow::Error>;
 
-    /// Immediate children of a folder (`None` = project root). Files omit `content`.
     async fn list_children(
         &self,
         project_id: uuid::Uuid,
