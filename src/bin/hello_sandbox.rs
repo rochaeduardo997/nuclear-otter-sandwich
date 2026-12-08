@@ -1,22 +1,3 @@
-//! Smoke runner: enqueue 99 jobs (33× PY / NODEJS / CCPP) on NATS and drain them
-//! with 30 competing workers (up to 30 in flight) via
-//! `NatsExecutionQueue` + `MicrosandboxRunner`.
-//!
-//! Each language computes fib(5) and factorial(5) (no network I/O):
-//! - PY: `math_ops.py` imported by `main.py`
-//! - NODEJS: `math.mjs` imported by `main.js`
-//! - CCPP: `math.h` / `math.c` linked from `main.c`
-//!
-//! Requires:
-//! - microsandbox local runtime (`msb` on PATH)
-//! - NATS on `NATS_URL` (default `nats://127.0.0.1:4222`)
-//!
-//! ```sh
-//! nats-server -D &
-//! # or: docker run -d --rm --name nos-nats -p 4222:4222 nats:2.10
-//! cargo run --bin hello_sandbox
-//! ```
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,16 +11,55 @@ use nuclear_otter_sandwich::domain::queue::queue::IQueue;
 use nuclear_otter_sandwich::domain::sandbox::sandbox_runner::{
     ISandboxRunner, SSandboxInput, SSandboxOutput,
 };
-use nuclear_otter_sandwich::infra::microsandbox::{MicrosandboxRunner, MicrosandboxRunnerConfig};
+use nuclear_otter_sandwich::infra::microsandbox::{
+    ESandboxMode, MicrosandboxRunner, MicrosandboxRunnerConfig,
+};
 use nuclear_otter_sandwich::infra::nats::{NatsExecutionQueue, NatsQueueConfig};
 use tokio::sync::{Barrier, mpsc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-const PER_LANGUAGE: usize = 33;
-const WORKER_COUNT: usize = 30;
-/// Outer deadline around the whole sandbox run (create + exec + stop).
-const RUN_TIMEOUT_SECS: u64 = 90;
+const DEFAULT_PER_LANGUAGE: usize = 33;
+const DEFAULT_WORKER_COUNT: usize = 30;
+const DEFAULT_BOOT_CONCURRENCY: usize = 8;
+const DEFAULT_MEMORY_MB: u32 = 128;
+const DEFAULT_RUN_TIMEOUT_SECS: u64 = 90;
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
+fn env_u32(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
+fn env_mode() -> ESandboxMode {
+    match std::env::var("SANDBOX_MODE")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pool" | "warm" | "warm_pool" => ESandboxMode::WarmPool,
+        "fork" => ESandboxMode::Fork,
+        _ => ESandboxMode::Cold,
+    }
+}
 
 #[derive(Clone)]
 struct LanguageCase {
@@ -244,7 +264,6 @@ fn queue_config() -> NatsQueueConfig {
     let url = std::env::var("NATS_URL").unwrap_or_else(|_| NatsQueueConfig::default().url);
     NatsQueueConfig {
         url,
-        // Unique subject per run so leftover messages from previous smokes cannot interfere.
         jobs_subject: format!("executions.jobs.hello.{}", Uuid::new_v4()),
         queue_group: "hello-sandbox-workers".to_string(),
     }
@@ -260,33 +279,53 @@ struct JobResult {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let per_language = env_usize("PER_LANGUAGE", DEFAULT_PER_LANGUAGE);
+    let worker_count = env_usize("WORKER_COUNT", DEFAULT_WORKER_COUNT);
+    let boot_concurrency = env_usize("BOOT_CONCURRENCY", DEFAULT_BOOT_CONCURRENCY);
+    let memory_mb = env_u32("MEMORY_MB", DEFAULT_MEMORY_MB);
+    let run_timeout_secs = env_u64("RUN_TIMEOUT_SECS", DEFAULT_RUN_TIMEOUT_SECS);
+    let create_timeout_secs = env_u64("CREATE_TIMEOUT_SECS", 45);
+    let destroy_timeout_secs = env_u64("DESTROY_TIMEOUT_SECS", 30);
+    let mode = env_mode();
+    let warm_pool_per_language = env_usize("WARM_POOL_SIZE", (worker_count / 3).max(1));
+
     let templates = cases();
-    let total_jobs = PER_LANGUAGE * templates.len();
-    assert_eq!(total_jobs, 99);
+    let total_jobs = per_language * templates.len();
 
     let config = queue_config();
-    let producer = NatsExecutionQueue::connect_publisher(config.clone())
+    let nats_client = NatsExecutionQueue::connect_client(&config)
         .await
         .map_err(|err| {
             anyhow::anyhow!(
                 "{err:#}\n\nstart NATS first, e.g.:\n  nats-server -D\n  # or: docker run -d --rm --name nos-nats -p 4222:4222 nats:2.10"
             )
         })?;
+    let producer = NatsExecutionQueue::from_client_publisher(nats_client.clone(), config.clone());
 
     let runner = Arc::new(MicrosandboxRunner::new(MicrosandboxRunnerConfig {
-        memory_mb: 256,
-        create_timeout_secs: 45,
-        destroy_timeout_secs: 45,
-        max_concurrent: WORKER_COUNT,
+        memory_mb,
+        create_timeout_secs,
+        destroy_timeout_secs,
+        max_concurrent: worker_count,
+        max_concurrent_boots: boot_concurrency,
+        mode,
+        warm_pool_per_language,
         ..MicrosandboxRunnerConfig::default()
     }));
 
-    // Stand-in for loading project payload by execution/project id after dequeue.
+    if mode != ESandboxMode::Cold {
+        let warm_start = Instant::now();
+        println!("warming up sandboxes (mode={mode:?}, pool_per_lang={warm_pool_per_language})...");
+        runner
+            .warm_up(&[ELanguage::PY, ELanguage::NODEJS, ELanguage::CCPP])
+            .await?;
+        println!("warm_up ready in {:?}", warm_start.elapsed());
+    }
+
     let catalog = Arc::new(Mutex::new(HashMap::<Uuid, LanguageCase>::new()));
     let mut jobs = Vec::with_capacity(total_jobs);
 
-    // Round-robin so PY/NODEJS/CCPP are interleaved on the queue.
-    for _ in 0..PER_LANGUAGE {
+    for _ in 0..per_language {
         for template in &templates {
             let execution_id = Uuid::new_v4();
             jobs.push(SExecutionJob {
@@ -305,12 +344,12 @@ async fn main() -> anyhow::Result<()> {
     let completed = Arc::new(AtomicUsize::new(0));
     let in_flight = Arc::new(AtomicUsize::new(0));
     let peak_in_flight = Arc::new(AtomicUsize::new(0));
-    // Workers must subscribe before publish (core NATS has no persistence).
-    let ready = Arc::new(Barrier::new(WORKER_COUNT + 1));
+    let ready = Arc::new(Barrier::new(worker_count + 1));
     let mut workers = JoinSet::new();
 
-    for worker_id in 0..WORKER_COUNT {
+    for worker_id in 0..worker_count {
         let config = config.clone();
+        let nats_client = nats_client.clone();
         let runner = Arc::clone(&runner);
         let catalog = Arc::clone(&catalog);
         let ready = Arc::clone(&ready);
@@ -320,7 +359,7 @@ async fn main() -> anyhow::Result<()> {
         let result_tx = result_tx.clone();
 
         workers.spawn(async move {
-            let queue = NatsExecutionQueue::connect(config).await?;
+            let queue = NatsExecutionQueue::from_client_worker(nats_client, config).await?;
             ready.wait().await;
 
             loop {
@@ -328,8 +367,6 @@ async fn main() -> anyhow::Result<()> {
                     break;
                 }
 
-                // Timed dequeue so workers re-check completion instead of parking forever
-                // after the subject is drained.
                 let job = match tokio::time::timeout(Duration::from_secs(2), queue.dequeue()).await
                 {
                     Ok(Ok(Some(job))) => job,
@@ -373,7 +410,7 @@ async fn main() -> anyhow::Result<()> {
                     timeout_secs: Some(case.timeout_secs),
                 });
                 let result =
-                    match tokio::time::timeout(Duration::from_secs(RUN_TIMEOUT_SECS), run).await {
+                    match tokio::time::timeout(Duration::from_secs(run_timeout_secs), run).await {
                         Ok(Ok(output)) => match assert_hello(case.label, &output) {
                             Ok(()) => JobResult {
                                 worker_id,
@@ -402,7 +439,7 @@ async fn main() -> anyhow::Result<()> {
                             label: case.label,
                             execution_id: job.execution_id,
                             elapsed: started.elapsed(),
-                            error: Some(format!("sandbox run timed out after {RUN_TIMEOUT_SECS}s")),
+                            error: Some(format!("sandbox run timed out after {run_timeout_secs}s")),
                         },
                     };
                 in_flight.fetch_sub(1, Ordering::SeqCst);
@@ -421,15 +458,12 @@ async fn main() -> anyhow::Result<()> {
     ready.wait().await;
     let wall = Instant::now();
     println!(
-        "enqueueing {total_jobs} jobs ({}×{}) on {} ({}) with {WORKER_COUNT} workers",
-        PER_LANGUAGE,
+        "enqueueing {total_jobs} jobs ({per_language}×{}) on {} ({}) with {worker_count} workers (mode={mode:?}, boot_concurrency={boot_concurrency}, memory_mb={memory_mb})",
         templates.len(),
         config.jobs_subject,
         config.url
     );
-    for job in jobs {
-        producer.enqueue(job).await?;
-    }
+    producer.enqueue_batch(&jobs).await?;
 
     let mut ok_by_label: HashMap<&'static str, usize> = HashMap::new();
     let mut failures = Vec::new();
@@ -463,9 +497,9 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Workers may still be blocked on dequeue after the last message; abort them.
     workers.abort_all();
     while workers.join_next().await.is_some() {}
+    runner.shutdown().await;
 
     let ran = ok_by_label.values().sum::<usize>();
     let wall_elapsed = wall.elapsed();
@@ -486,7 +520,7 @@ async fn main() -> anyhow::Result<()> {
     println!("  ran {ran}/{total_jobs}  failures {}", failures.len());
     println!("  wall {wall_elapsed:?}  throughput {jobs_per_sec:.2} jobs/s");
     println!(
-        "  peak_in_flight {} / {WORKER_COUNT} workers",
+        "  peak_in_flight {} / {worker_count} workers",
         peak_in_flight.load(Ordering::SeqCst)
     );
     println!("  job min {min_job:?}  avg {avg_job:?}  max {max_job:?}");
@@ -498,11 +532,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     if failures.is_empty()
-        && ok_by_label.get("PY") == Some(&PER_LANGUAGE)
-        && ok_by_label.get("NODEJS") == Some(&PER_LANGUAGE)
-        && ok_by_label.get("CCPP") == Some(&PER_LANGUAGE)
+        && ok_by_label.get("PY") == Some(&per_language)
+        && ok_by_label.get("NODEJS") == Some(&per_language)
+        && ok_by_label.get("CCPP") == Some(&per_language)
     {
-        println!("all {total_jobs} executions passed (parallel via NATS, {WORKER_COUNT} workers)");
+        println!("all {total_jobs} executions passed (parallel via NATS, {worker_count} workers)");
         Ok(())
     } else {
         anyhow::bail!(
