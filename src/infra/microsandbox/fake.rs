@@ -11,7 +11,6 @@ enum FakeOutcome {
     Error(String),
 }
 
-/// Stand-in for [`super::runner::MicrosandboxRunner`].
 pub struct FakeMicrosandboxRunner {
     config: MicrosandboxRunnerConfig,
     outcome: FakeOutcome,

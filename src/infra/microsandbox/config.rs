@@ -1,6 +1,13 @@
 use crate::domain::project::value_object::language::ELanguage;
 
-/// Settings consumed when creating a microsandbox VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ESandboxMode {
+    #[default]
+    Cold,
+    WarmPool,
+    Fork,
+}
+
 #[derive(Debug, Clone)]
 pub struct MicrosandboxRunnerConfig {
     pub cpus: u8,
@@ -9,19 +16,23 @@ pub struct MicrosandboxRunnerConfig {
     pub python_image: String,
     pub nodejs_image: String,
     pub ccpp_image: String,
-    /// Hard deadline for `Sandbox::create` (boot / image prepare).
     pub create_timeout_secs: u64,
-    /// Hard deadline for `Sandbox::destroy` (stop + remove).
     pub destroy_timeout_secs: u64,
-    /// Max concurrent create/run/destroy cycles sharing this runner.
     pub max_concurrent: usize,
+    pub max_concurrent_boots: usize,
+    pub disable_network: bool,
+    pub disable_metrics_sample: bool,
+    pub quiet_logs: bool,
+    pub force_destroy: bool,
+    pub mode: ESandboxMode,
+    pub warm_pool_per_language: usize,
 }
 
 impl Default for MicrosandboxRunnerConfig {
     fn default() -> Self {
         Self {
             cpus: 1,
-            memory_mb: 256,
+            memory_mb: 128,
             workdir: "/workspace".to_string(),
             python_image: "python".to_string(),
             nodejs_image: "node".to_string(),
@@ -29,6 +40,13 @@ impl Default for MicrosandboxRunnerConfig {
             create_timeout_secs: 60,
             destroy_timeout_secs: 60,
             max_concurrent: 2,
+            max_concurrent_boots: 8,
+            disable_network: true,
+            disable_metrics_sample: true,
+            quiet_logs: true,
+            force_destroy: true,
+            mode: ESandboxMode::Cold,
+            warm_pool_per_language: 4,
         }
     }
 }
