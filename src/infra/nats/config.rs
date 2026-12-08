@@ -1,9 +1,7 @@
-/// Connection/subject settings for the NATS-backed execution queue.
 #[derive(Debug, Clone)]
 pub struct NatsQueueConfig {
     pub url: String,
     pub jobs_subject: String,
-    /// Queue group name so competing workers share the load (at-most-one delivery).
     pub queue_group: String,
 }
 

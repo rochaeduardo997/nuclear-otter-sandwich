@@ -8,7 +8,6 @@ use crate::domain::execution::value_object::execution_job::SExecutionJob;
 use crate::domain::queue::queue::IQueue;
 use crate::infra::nats::config::NatsQueueConfig;
 
-/// In-memory stand-in for [`super::queue::NatsExecutionQueue`].
 pub struct FakeNatsExecutionQueue {
     config: NatsQueueConfig,
     jobs: Mutex<VecDeque<SExecutionJob>>,
